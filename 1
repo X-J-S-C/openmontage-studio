@@ -1,0 +1,80 @@
+name: CI & Package
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run unit tests & XSS security audit
+        run: |
+          for test_file in tests/*.mjs; do
+            echo "=== Running $test_file ==="
+            node "$test_file"
+          done
+
+      - name: Package plugin archive
+        id: pkg
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          ARCHIVE="openmontage-studio-v${VERSION}.zip"
+          STAGE_DIR=$(mktemp -d)
+          mkdir -p "${STAGE_DIR}/openmontage-studio"
+          rsync -a \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='.gitignore' \
+            --exclude='.env*' \
+            --exclude='tests' \
+            --exclude='node_modules' \
+            --exclude='*.zip' \
+            ./ "${STAGE_DIR}/openmontage-studio/"
+          (cd "${STAGE_DIR}" && zip -r "${GITHUB_WORKSPACE}/${ARCHIVE}" openmontage-studio)
+          rm -rf "${STAGE_DIR}"
+          echo "archive=${ARCHIVE}" >> "$GITHUB_OUTPUT"
+          ls -lh "${ARCHIVE}"
+
+      - name: Upload packaged plugin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmontage-studio-plugin
+          path: ${{ steps.pkg.outputs.archive }}
+          retention-days: 30
+
+  release:
+    needs: test-and-package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download packaged plugin artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: openmontage-studio-plugin
+          path: dist
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/*.zip \
+            --title "OpenMontage Studio ${GITHUB_REF_NAME}" \
+            --generate-notes
